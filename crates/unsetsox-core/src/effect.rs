@@ -487,6 +487,10 @@ pub fn build_effect(name: &str, args: &[String]) -> Result<Box<dyn Effect>> {
         "highpass" => Ok(Box::new(crate::dsp::BiquadEffect::highpass(args)?)),
         "lowpass" => Ok(Box::new(crate::dsp::BiquadEffect::lowpass(args)?)),
         "equalizer" => Ok(Box::new(crate::dsp::BiquadEffect::equalizer(args)?)),
+        "bass" => Ok(Box::new(crate::dsp::BiquadEffect::bass(args)?)),
+        "treble" => Ok(Box::new(crate::dsp::BiquadEffect::treble(args)?)),
+        "bandpass" => Ok(Box::new(crate::dsp::BiquadEffect::bandpass(args)?)),
+        "bandreject" => Ok(Box::new(crate::dsp::BiquadEffect::bandreject(args)?)),
         "norm" => Ok(Box::new(crate::dsp::NormEffect::from_args(args)?)),
         "stats" => Ok(Box::new(crate::dsp::StatsEffect::from_args(args)?)),
         "silence" => Ok(Box::new(crate::dsp::SilenceEffect::from_args(args)?)),
@@ -509,6 +513,12 @@ pub fn build_effect(name: &str, args: &[String]) -> Result<Box<dyn Effect>> {
         "speed" => Ok(Box::new(crate::time_effects::SpeedEffect::from_args(args)?)),
         "tempo" => Ok(Box::new(crate::time_effects::TempoEffect::from_args(args)?)),
         "pitch" => Ok(Box::new(crate::time_effects::PitchEffect::from_args(args)?)),
+        "synth" => Ok(Box::new(crate::augment::SynthEffect::from_args(args)?)),
+        "reverb" => Ok(Box::new(crate::augment::ReverbEffect::from_args(args)?)),
+        "echo" => Ok(Box::new(crate::augment::EchoEffect::from_args(args)?)),
+        "delay" => Ok(Box::new(crate::augment::DelayEffect::from_args(args)?)),
+        "noiseprof" => Ok(Box::new(crate::augment::NoiseProfEffect::from_args(args)?)),
+        "noisered" => Ok(Box::new(crate::augment::NoiseRedEffect::from_args(args)?)),
         other => Err(CoreError::Unsupported(format!(
             "unsupported effect '{other}'"
         ))),

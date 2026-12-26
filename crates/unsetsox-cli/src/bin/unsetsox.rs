@@ -14,8 +14,8 @@ use std::time::Instant;
 use unsetsox::parser::{parse_audit_args, parse_batch_args, parse_sox_args, BatchCommand};
 use unsetsox_core::{
     audit_file, build_effect, combine_buffers, decode_bytes, decode_file, encode_bytes,
-    encode_file, try_stream_wav_to_wav, AudioAuditReport, AudioBuffer, EffectChain, FileFormat,
-    FileFormatOptions,
+    encode_file, try_stream_wav_to_wav, AudioAuditReport, AudioBuffer, AudioFormat, AudioMetadata,
+    EffectChain, Encoding, FileFormat, FileFormatOptions,
 };
 
 /// Maximum bytes accepted from stdin to keep memory bounded on untrusted pipes (256 MiB).
@@ -520,6 +520,7 @@ fn run() -> Result<CliOutcome, String> {
     // Fast O(1) constant-memory streaming path for regular single-input WAV/RF64 -> WAV/RF64
     if cmd.inputs.len() == 1
         && cmd.input_path.as_os_str() != "-"
+        && cmd.input_path.as_os_str() != "-n"
         && cmd.output_path.as_os_str() != "-"
         && cmd.output_path.as_os_str() != "-n"
     {
@@ -554,6 +555,33 @@ fn run() -> Result<CliOutcome, String> {
                 return Err(format!("stdin exceeds {MAX_STDIN_BYTES} byte safety limit"));
             }
             decode_bytes(&raw, &input.opts).map_err(|e| e.to_string())?
+        } else if input.path.as_os_str() == "-n" {
+            let sr = input
+                .opts
+                .sample_rate
+                .or(cmd.output_opts.sample_rate)
+                .unwrap_or(48_000);
+            let ch = input
+                .opts
+                .channels
+                .or(cmd.output_opts.channels)
+                .unwrap_or(1);
+            let fmt = AudioFormat::try_new(sr, ch).map_err(|e| e.to_string())?;
+            let buf = AudioBuffer::try_zeros(fmt, 0).map_err(|e| e.to_string())?;
+            let meta = AudioMetadata {
+                file_format: FileFormat::Wav,
+                sample_rate: sr,
+                channels: ch,
+                precision_bits: 16,
+                bits_per_sample: 16,
+                total_frames: Some(0),
+                file_size: 0,
+                encoding: Encoding::SignedInteger,
+                endianness: None,
+                annotations: Vec::new(),
+                aiff_extra_chunks: Vec::new(),
+            };
+            (meta, buf)
         } else {
             decode_file(&input.path, &input.opts).map_err(|e| e.to_string())?
         };

@@ -427,3 +427,65 @@ def test_as_torch_zero_copy_contract(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert t_lens.arr.dtype == np.int64
     assert t_lens.arr.tolist() == [sr // 2, sr // 2]
     assert len(seen_ptrs) == 3
+
+
+def test_augmentation_and_eq_effects(tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+
+    sr = 16000
+    t = np.arange(sr, dtype=np.float32) / sr
+    tone = (0.3 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+
+    # EQ biquads: bass, treble, bandpass, bandreject
+    y_eq, sr_eq = unsetsox.process_array(
+        tone,
+        sr,
+        effects=["bass +3 100", "treble -2 3000", "bandpass 440 2.0", "bandreject 1000 2.0"],
+    )
+    assert sr_eq == sr
+    assert y_eq.shape == tone.shape
+    assert np.all(np.isfinite(y_eq))
+
+    # Synth generation from zero-length buffer
+    y_synth, sr_synth = unsetsox.process_array(
+        np.zeros(0, dtype=np.float32),
+        sr,
+        effects=["synth 0.5 sine 440"],
+    )
+    assert sr_synth == sr
+    assert y_synth.shape == (sr // 2,)
+    assert float(np.max(np.abs(y_synth))) > 0.9
+
+    # Acoustic augmentation: reverb, echo, delay
+    y_aug, sr_aug = unsetsox.process_array(
+        tone,
+        sr,
+        effects=["reverb 50", "echo 0.8 0.9 40 0.3", "delay 0.05"],
+    )
+    assert sr_aug == sr
+    assert y_aug.shape[0] > tone.shape[0]
+    assert np.all(np.isfinite(y_aug))
+
+    # Spectral subtraction denoiser (auto floor estimation + profile file)
+    rng = np.random.default_rng(42)
+    noisy = (0.25 * np.sin(2.0 * np.pi * 440.0 * t) + 0.08 * rng.standard_normal(sr)).astype(
+        np.float32
+    )
+    y_clean, sr_clean = unsetsox.process_array(noisy, sr, effects=["noisered auto 0.5"])
+    assert sr_clean == sr
+    assert y_clean.shape == noisy.shape
+    assert np.all(np.isfinite(y_clean))
+
+    # Profile-based noiseprof + noisered via convert()
+    noise_wav = tmp_path / "noise.wav"
+    noisy_wav = tmp_path / "noisy.wav"
+    clean_wav = tmp_path / "clean.wav"
+    prof_file = tmp_path / "noise.prof"
+    unsetsox.save(str(noise_wav), (0.08 * rng.standard_normal(sr // 2)).astype(np.float32), sr)
+    unsetsox.save(str(noisy_wav), noisy, sr)
+    unsetsox.convert(str(noise_wav), str(tmp_path / "unused.wav"), effects=[f"noiseprof {prof_file}"])
+    assert prof_file.exists()
+    unsetsox.convert(str(noisy_wav), str(clean_wav), effects=[f"noisered {prof_file} 0.5"])
+    y_prof_clean, _ = unsetsox.load(str(clean_wav), mono=True)
+    assert y_prof_clean.shape == noisy.shape
+    assert np.all(np.isfinite(y_prof_clean))

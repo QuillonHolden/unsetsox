@@ -209,9 +209,40 @@ fn parse_width_to_q(spec: &str, freq_hz: f64) -> Result<f64> {
 
 #[derive(Debug, Clone, Copy)]
 enum BiquadKind {
-    Highpass { poles: u8, freq_hz: f64, q: f64 },
-    Lowpass { poles: u8, freq_hz: f64, q: f64 },
-    Equalizer { freq_hz: f64, q: f64, gain_db: f64 },
+    Highpass {
+        poles: u8,
+        freq_hz: f64,
+        q: f64,
+    },
+    Lowpass {
+        poles: u8,
+        freq_hz: f64,
+        q: f64,
+    },
+    Equalizer {
+        freq_hz: f64,
+        q: f64,
+        gain_db: f64,
+    },
+    Bass {
+        freq_hz: f64,
+        slope: f64,
+        gain_db: f64,
+    },
+    Treble {
+        freq_hz: f64,
+        slope: f64,
+        gain_db: f64,
+    },
+    Bandpass {
+        freq_hz: f64,
+        q: f64,
+        constant_skirt: bool,
+    },
+    Bandreject {
+        freq_hz: f64,
+        q: f64,
+    },
 }
 
 fn compute_biquad(kind: BiquadKind, sr: f64) -> BiquadCoeffs {
@@ -288,6 +319,84 @@ fn compute_biquad(kind: BiquadKind, sr: f64) -> BiquadCoeffs {
                 a2: (1.0 - alpha / a) / a0,
             }
         }
+        BiquadKind::Bass {
+            freq_hz,
+            slope,
+            gain_db,
+        } => {
+            let w0 = 2.0 * PI * freq_hz / sr;
+            let cos_w0 = w0.cos();
+            let sin_w0 = w0.sin();
+            let a = 10.0_f64.powf(gain_db / 40.0);
+            let alpha = (sin_w0 * 0.5)
+                * ((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+                    .max(1e-12)
+                    .sqrt();
+            let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+            let a0 = (a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
+            BiquadCoeffs {
+                b0: (a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha)) / a0,
+                b1: (2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0)) / a0,
+                b2: (a * ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha)) / a0,
+                a1: (-2.0 * ((a - 1.0) + (a + 1.0) * cos_w0)) / a0,
+                a2: ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha) / a0,
+            }
+        }
+        BiquadKind::Treble {
+            freq_hz,
+            slope,
+            gain_db,
+        } => {
+            let w0 = 2.0 * PI * freq_hz / sr;
+            let cos_w0 = w0.cos();
+            let sin_w0 = w0.sin();
+            let a = 10.0_f64.powf(gain_db / 40.0);
+            let alpha = (sin_w0 * 0.5)
+                * ((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+                    .max(1e-12)
+                    .sqrt();
+            let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+            let a0 = (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha;
+            BiquadCoeffs {
+                b0: (a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha)) / a0,
+                b1: (-2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0)) / a0,
+                b2: (a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha)) / a0,
+                a1: (2.0 * ((a - 1.0) - (a + 1.0) * cos_w0)) / a0,
+                a2: ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha) / a0,
+            }
+        }
+        BiquadKind::Bandpass {
+            freq_hz,
+            q,
+            constant_skirt,
+        } => {
+            let w0 = 2.0 * PI * freq_hz / sr;
+            let cos_w0 = w0.cos();
+            let sin_w0 = w0.sin();
+            let alpha = sin_w0 / (2.0 * q);
+            let a0 = 1.0 + alpha;
+            let b0 = if constant_skirt { sin_w0 * 0.5 } else { alpha };
+            BiquadCoeffs {
+                b0: b0 / a0,
+                b1: 0.0,
+                b2: -b0 / a0,
+                a1: (-2.0 * cos_w0) / a0,
+                a2: (1.0 - alpha) / a0,
+            }
+        }
+        BiquadKind::Bandreject { freq_hz, q } => {
+            let w0 = 2.0 * PI * freq_hz / sr;
+            let cos_w0 = w0.cos();
+            let alpha = w0.sin() / (2.0 * q);
+            let a0 = 1.0 + alpha;
+            BiquadCoeffs {
+                b0: 1.0 / a0,
+                b1: (-2.0 * cos_w0) / a0,
+                b2: 1.0 / a0,
+                a1: (-2.0 * cos_w0) / a0,
+                a2: (1.0 - alpha) / a0,
+            }
+        }
     }
 }
 
@@ -359,6 +468,114 @@ impl BiquadEffect {
                 q,
                 gain_db,
             },
+        })
+    }
+
+    /// SoX `bass <gain_db> [freq_hz=100] [slope=0.5s]` low-shelf filter.
+    pub fn bass(args: &[String]) -> Result<Self> {
+        Self::shelf("bass", args, 100.0, true)
+    }
+
+    /// SoX `treble <gain_db> [freq_hz=3000] [slope=0.5s]` high-shelf filter.
+    pub fn treble(args: &[String]) -> Result<Self> {
+        Self::shelf("treble", args, 3000.0, false)
+    }
+
+    fn shelf(
+        name: &'static str,
+        args: &[String],
+        default_freq: f64,
+        is_bass: bool,
+    ) -> Result<Self> {
+        if args.is_empty() {
+            return Err(CoreError::InvalidInput(format!(
+                "{name} requires <gain_db> [freq] [width]"
+            )));
+        }
+        let gain_db: f64 = args[0].parse().map_err(|_| {
+            CoreError::InvalidInput(format!("invalid {name} gain dB '{}'", args[0]))
+        })?;
+        if !gain_db.is_finite() {
+            return Err(CoreError::InvalidInput(format!(
+                "{name} gain must be finite"
+            )));
+        }
+        let freq_hz = match args.get(1) {
+            Some(f) => parse_freq_hz(f)?,
+            None => default_freq,
+        };
+        let slope = match args.get(2) {
+            Some(w) => {
+                let raw = w.strip_suffix('s').unwrap_or(w);
+                let s: f64 = raw
+                    .parse()
+                    .map_err(|_| CoreError::InvalidInput(format!("invalid {name} slope '{w}'")))?;
+                if !s.is_finite() || s <= 0.0 || s > 2.0 {
+                    return Err(CoreError::InvalidInput(format!(
+                        "{name} slope must be in (0, 2], got '{w}'"
+                    )));
+                }
+                s
+            }
+            None => 0.5,
+        };
+        let kind = if is_bass {
+            BiquadKind::Bass {
+                freq_hz,
+                slope,
+                gain_db,
+            }
+        } else {
+            BiquadKind::Treble {
+                freq_hz,
+                slope,
+                gain_db,
+            }
+        };
+        Ok(Self {
+            effect_name: name,
+            kind,
+        })
+    }
+
+    /// SoX `bandpass [-c] <freq_hz> [width=0.5q]`.
+    pub fn bandpass(args: &[String]) -> Result<Self> {
+        let (constant_skirt, rest) = if args.first().map(String::as_str) == Some("-c") {
+            (true, &args[1..])
+        } else {
+            (false, args)
+        };
+        let freq_s = rest
+            .first()
+            .ok_or_else(|| CoreError::InvalidInput("bandpass requires frequency".to_string()))?;
+        let freq_hz = parse_freq_hz(freq_s)?;
+        let q = match rest.get(1) {
+            Some(w) => parse_width_to_q(w, freq_hz)?,
+            None => 0.5,
+        };
+        Ok(Self {
+            effect_name: "bandpass",
+            kind: BiquadKind::Bandpass {
+                freq_hz,
+                q,
+                constant_skirt,
+            },
+        })
+    }
+
+    /// SoX `bandreject <freq_hz> [width=0.5q]`.
+    pub fn bandreject(args: &[String]) -> Result<Self> {
+        let freq_s = args
+            .first()
+            .ok_or_else(|| CoreError::InvalidInput("bandreject requires frequency".to_string()))?;
+        let freq_hz = parse_freq_hz(freq_s)?;
+        let q = match args.get(1) {
+            Some(w) => parse_width_to_q(w, freq_hz)?,
+            None => 0.5,
+        };
+        Ok(Self {
+            effect_name: "bandreject",
+            kind: BiquadKind::Bandreject { freq_hz, q },
         })
     }
 

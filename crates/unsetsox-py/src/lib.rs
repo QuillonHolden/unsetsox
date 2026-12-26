@@ -43,6 +43,10 @@ const KNOWN_EFFECTS: &[&str] = &[
     "highpass",
     "lowpass",
     "equalizer",
+    "bass",
+    "treble",
+    "bandpass",
+    "bandreject",
     "stats",
     "norm",
     "loudnorm",
@@ -54,6 +58,12 @@ const KNOWN_EFFECTS: &[&str] = &[
     "tempo",
     "pitch",
     "reverse",
+    "synth",
+    "reverb",
+    "echo",
+    "delay",
+    "noiseprof",
+    "noisered",
 ];
 
 /// Option flags that take a following argument token, so a value matching a known

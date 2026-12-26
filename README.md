@@ -139,7 +139,7 @@ unsetsox -t wav - -t wav - gain -3 < in.wav > out.wav
 - **Formats**:
   - Read / Write: `WAV` / `RF64` (8/16/24/32-bit PCM, 32/64-bit float), `FLAC`, `AIFF`, `RAW`
   - Decode only: `MP3`, `OGG` (Vorbis), `M4A` / `MP4` (AAC & ALAC)
-- **Effects**: `trim`, `pad`, `channels`, `remix`, `gain`, `vol`, `norm`, `loudnorm` (EBU R128 / ITU-R BS.1770-4), `fade`, `highpass`, `lowpass`, `equalizer`, `silence`, `rate`, `speed`, `tempo`, `pitch`, `reverse`, `dither`, `dcshift`, `compand`, `spectrogram`, `stats`
+- **Effects (33 built-in)**: `trim`, `pad`, `channels`, `remix`, `gain`, `vol`, `norm`, `loudnorm` (EBU R128 / ITU-R BS.1770-4), `fade`, `highpass`, `lowpass`, `equalizer`, `bass`, `treble`, `bandpass`, `bandreject`, `silence`, `rate`, `speed`, `tempo`, `pitch`, `reverse`, `dither`, `dcshift`, `compand`, `synth` (with `-n` null input), `reverb`, `echo`, `delay`, `noiseprof`, `noisered`, `spectrogram`, `stats`
 - **AI & Batch Extras**: `mel_spectrogram` / `mel_spectrogram_array` (Whisper & librosa compatible), O(1) WAV slicing, native multi-threaded `load_batch`, RMS `split_silence`, `audit` / `audit_array`, `--json` metadata, multi-threaded `--batch` with `--preset whisper|broadcast|sample` and `--skip-existing`, in-memory pipes, and zero-temp-file Python NumPy/PyTorch API.
 
 ## Scope & non-goals

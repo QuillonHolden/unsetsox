@@ -445,8 +445,14 @@ impl StreamChain {
                         z2: Box::new([0.0; MAX_CHANNELS as usize]),
                     });
                 }
-                "equalizer" => {
-                    let eff = BiquadEffect::equalizer(args)?;
+                "equalizer" | "bass" | "treble" | "bandpass" | "bandreject" => {
+                    let eff = match name.as_str() {
+                        "equalizer" => BiquadEffect::equalizer(args)?,
+                        "bass" => BiquadEffect::bass(args)?,
+                        "treble" => BiquadEffect::treble(args)?,
+                        "bandpass" => BiquadEffect::bandpass(args)?,
+                        _ => BiquadEffect::bandreject(args)?,
+                    };
                     let (b0, b1, b2, a1, a2) = eff.coeffs_for_rate(sample_rate);
                     stages.push(StreamStage::Biquad {
                         b0,
