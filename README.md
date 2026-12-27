@@ -56,7 +56,7 @@ pip install unsetsox
 cargo install unsetsox
 ```
 
-Prebuilt standalone binaries (`unsetsox`, `unsetsoxi`) and `SHA256SUMS.txt` are on the [Releases](https://github.com/rc0900989-rgb/unsetsox/releases) page.
+Prebuilt standalone binaries (`unsetsox`, `unsetsoxi`) and `SHA256SUMS.txt` are on the [Releases](https://github.com/QuillonHolden/unsetsox/releases) page.
 
 ## Python API
 

@@ -27,8 +27,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/rc0900989-rgb/unsetsox"
-Repository = "https://github.com/rc0900989-rgb/unsetsox"
+Homepage = "https://github.com/QuillonHolden/unsetsox"
+Repository = "https://github.com/QuillonHolden/unsetsox"
 
 [tool.maturin]
 features = ["pyo3/extension-module", "pyo3/abi3-py39"]

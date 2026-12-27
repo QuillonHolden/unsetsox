@@ -6,7 +6,7 @@ rust-version = "1.85"
 license = "MIT"
 description = "Zero-C-dependency Python bindings for unsetsox (pure-Rust SoX audio engine)"
 authors = ["Quillon Holden <quillon@unsetlab.com>"]
-repository = "https://github.com/rc0900989-rgb/unsetsox"
+repository = "https://github.com/QuillonHolden/unsetsox"
 
 [lib]
 name = "unsetsox"
