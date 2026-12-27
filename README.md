@@ -36,6 +36,31 @@ Environment: Python 3.12.10, Windows 11 (x64, 32 logical CPUs), `numpy 2.5.5`, S
 **CLI 60s stereo `rate` (48 kHz -> 44.1 kHz)**: `unsetsox` **`105.9 ms`** vs `ffmpeg` `107.9 ms`.
 **Fidelity**: Resample SNR = `85.25 dB` (`r = 1.000000`) | Mel Spectrogram `r = 1.000000` (max rel err `1.74e-07`) | Complex STFT -> ISTFT `>100 dB` SNR | Wild Corpus + Streaming Parity vs `ffmpeg`: **33/33 PASS (0 frame diff)**.
 
+Memory figures are Python `tracemalloc` peaks and therefore count Python-side heap allocations only; native Rust and C heap allocations occur outside Python's allocator.
+
+<details>
+<summary>Linux (x86_64) benchmark results</summary>
+
+Environment: Python 3.12.3, Ubuntu 24.04.5 LTS, Linux 6.12.120+ (x86_64), Intel(R) Xeon(R) Processor, 4 logical CPUs, `numpy 2.5.5`, Spotify `pedalboard 0.9.26`, `soundfile 0.14.0`, `librosa 1.0.1`, `unsetsox 0.4.0` built in release mode from `crates/unsetsox-py` (median of 5 runs; memory = Python `tracemalloc` peak). Command: `python scripts/bench_python_ai.py --repeats 5 --long-secs 300`.
+
+| Task | `unsetsox` (time / Python mem) | `pedalboard 0.9.26` | `soundfile 0.14.0` | `librosa 1.0.1` | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full load WAV (30s 48k stereo -> `f32`) | 6.6 ms / 11.0 MiB | 6.9 ms / 11.0 MiB | 11.9 ms / 11.0 MiB | 12.3 ms / 11.0 MiB | 1.03x vs `pedalboard` |
+| Full load FLAC (30s 48k stereo -> `f32`) | 15.7 ms / 11.0 MiB | 32.3 ms / 11.0 MiB | 43.5 ms / 11.0 MiB | 44.1 ms / 11.0 MiB | 2.06x vs `pedalboard` (2.77x vs `soundfile`) |
+| Whisper prep (30s 48k stereo -> 16k mono) | 20.9 ms / 1.8 MiB | 161.9 ms / 5.6 MiB | — | 58.9 ms / 22.1 MiB | 7.74x vs `pedalboard`, 2.81x vs `librosa` |
+| Slice 5s @ 150s (55 MiB WAV -> 16k mono) | 3.2 ms / 0.3 MiB | 34.2 ms / 1.0 MiB | 1.9 ms* / 1.8 MiB | 9.2 ms / 3.8 MiB | 10.75x vs `pedalboard`, 2.90x vs `librosa` |
+| Silence split (30s -> segments + audio) | 11.5 ms / 9.3 MiB | — | — | 58.3 ms / 33.0 MiB | 5.09x vs `librosa` |
+| Batch Whisper prep (16 x 30s -> 16k mono) | 107.6 ms / 29.3 MiB | 2454.9 ms / 33.1 MiB | — | 901.3 ms / 49.6 MiB | 22.82x vs `pedalboard`, 8.38x vs `librosa` |
+| E2E Whisper Log-Mel (30s WAV -> `[80, 3001]`) | 19.5 ms / 0.9 MiB | — | — | 50.5 ms / 22.1 MiB | 2.59x vs `librosa` |
+| Mel / STFT / MFCC array (30s 16k) | 11.0 / 12.8 / 12.5 ms | — | — | 14.0 ms (Mel) | 1.27x vs `librosa` (Mel) |
+| Stream chunks (55 MiB WAV -> 16k mono) | 227.8 ms / 0.2 MiB | — | — | — | 0.2 MiB peak Python heap |
+
+*\*`soundfile` slice does not resample or downmix.*
+**Cold-start `import` latency**: `unsetsox` `16.4 ms`, `pedalboard` `137.0 ms`, `soundfile` `148.1 ms`, `librosa` `36.3 ms`.
+**Fidelity**: Resample SNR = `85.25 dB` (`r = 1.000000`) | Mel Spectrogram `r = 1.000000` (max rel err `2.61e-07`).
+
+</details>
+
 Run it yourself:
 
 ```bash
