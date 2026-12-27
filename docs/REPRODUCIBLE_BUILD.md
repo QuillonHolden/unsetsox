@@ -47,4 +47,4 @@ Why each control is required:
 ./scripts/verify_reproducible.sh
 ```
 
-This exact script is also enforced automatically on every push and pull request in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (`reproducible-build` job).
+This exact script is also enforced automatically on every push and pull request in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (`reproducible-build` job).

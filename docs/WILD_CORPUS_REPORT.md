@@ -2,7 +2,7 @@
 
 - **Total Cases**: 33 | **Passed**: 33 | **Failed**: 0 | **Elapsed**: 3.83s
 - **Reference Decoder**: Local `ffmpeg` (`pcm_f32le` pipe)
-- **Reproduce**: `python scripts/verify_wild_corpus.py --report WILD_CORPUS_REPORT.md`
+- **Reproduce**: `python scripts/verify_wild_corpus.py --report docs/WILD_CORPUS_REPORT.md`
 
 | Case | SR | Ch | Frames | Frame Diff | SNR (dB) | RMS Diff (dB) | Status |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |

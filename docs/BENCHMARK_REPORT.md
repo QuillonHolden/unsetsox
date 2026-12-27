@@ -6,7 +6,7 @@
 **Baselines**: Spotify `pedalboard 0.9.26` (C++), `soundfile 0.14.0` (`libsndfile` / `libFLAC`), `librosa 1.0.1` (all captured on the same machine), `ffmpeg` (local CLI), `numpy 2.5.5`, `SoX 14.4.2` (differential oracle)
 **Reproducibility**:
 - Python/AI suite: `python scripts/bench_python_ai.py --repeats 5 --long-secs 300`
-- Real-world multi-format & streaming verification (`unsetsox` vs `ffmpeg`): `python scripts/verify_wild_corpus.py --report WILD_CORPUS_REPORT.md`
+- Real-world multi-format & streaming verification (`unsetsox` vs `ffmpeg`): `python scripts/verify_wild_corpus.py --report docs/WILD_CORPUS_REPORT.md`
 
 ---
 
@@ -25,7 +25,7 @@
 
 ---
 
-![unsetsox vs librosa Python/AI audio benchmarks](docs/benchmark_chart.svg)
+![unsetsox vs librosa Python/AI audio benchmarks](benchmark_chart.svg)
 
 ## 2. Live Benchmark Results
 
