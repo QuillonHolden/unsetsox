@@ -25,10 +25,10 @@ use unsetsox_core::{
     decode_raw_wav_to_f32_le_bytes, decode_wav_slice_f32, encode_bytes, encode_file,
     extract_segments, inspect_bytes, inspect_file, istft_f32, measure_loudness,
     mel_spectrogram_f32, mfcc_f32, read_wav_slice_raw, resample_interleaved_f32, split_silence,
-    split_silence_f32, stft_complex_f32, stft_f32, AudioAuditReport, AudioBuffer,
-    AudioChunkReader, AudioFormat, AudioMetadata, AuditThresholds, AugmentConfig, AugmentNoiseKind,
-    CoreError, EffectChain, FileFormat, FileFormatOptions, MelConfig, MfccConfig, RawWavSlice,
-    SilenceSegment, SplitSilenceConfig, StftConfig,
+    split_silence_f32, stft_complex_f32, stft_f32, AudioAuditReport, AudioBuffer, AudioChunkReader,
+    AudioFormat, AudioMetadata, AuditThresholds, AugmentConfig, AugmentNoiseKind, CoreError,
+    EffectChain, FileFormat, FileFormatOptions, MelConfig, MfccConfig, RawWavSlice, SilenceSegment,
+    SplitSilenceConfig, StftConfig,
 };
 
 const KNOWN_EFFECTS: &[&str] = &[
@@ -2344,7 +2344,8 @@ fn convolve_array<'py>(
     let (raw, frames, fmt) = py
         .allow_threads(
             || -> std::result::Result<(Vec<u8>, usize, AudioFormat), CoreError> {
-                let processed = convolve_buffer(&sig_buf, &ir_buf, wet, normalize, preserve_length)?;
+                let processed =
+                    convolve_buffer(&sig_buf, &ir_buf, wet, normalize, preserve_length)?;
                 let fmt = processed.format();
                 let frames = processed.frames();
                 let raw = pack_buffer_bytes(&processed, dt, channels_first);
@@ -2588,7 +2589,8 @@ fn augment_batch<'py>(
             }
         }
 
-        let slots: Vec<Mutex<Option<BatchAugEntry>>> = (0..total).map(|_| Mutex::new(None)).collect();
+        let slots: Vec<Mutex<Option<BatchAugEntry>>> =
+            (0..total).map(|_| Mutex::new(None)).collect();
         let next_idx = AtomicUsize::new(0);
 
         std::thread::scope(|scope| {
@@ -2636,7 +2638,13 @@ fn augment_batch<'py>(
         let (raw, frames, fmt) = entry.map_err(core_err_to_py)?;
         let arr = bytes_to_numpy(py, &raw, frames, fmt.channels, dt, channels_first)?;
         let out_arr = maybe_to_torch(py, arr, as_torch)?;
-        let tup = PyTuple::new(py, [out_arr.into_any(), fmt.sample_rate.into_pyobject(py)?.into_any()])?;
+        let tup = PyTuple::new(
+            py,
+            [
+                out_arr.into_any(),
+                fmt.sample_rate.into_pyobject(py)?.into_any(),
+            ],
+        )?;
         py_list.append(tup)?;
     }
     Ok(py_list)
