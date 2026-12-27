@@ -1,6 +1,6 @@
 # `corpus/cve/`
 
-Malformed, truncated, and historical SoX CVE crash reproducers for Milestone M4 (`AGENTS.md` §6, §2.5).
+Malformed, truncated, and historical SoX CVE crash reproducers.
 All fixtures are tiny (<= 108 bytes), deterministic, and safe to commit to git.
 
 | Fixture | Failure Class / Historical SoX CVE Pattern | Original `sox v14.4.2` | Expected `unsetsox` / `unsetsoxi` Behavior |

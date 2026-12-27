@@ -7,7 +7,7 @@ OGG Vorbis q0/q5/q10, M4A AAC-LC & ALAC, AIFF 16/24-bit, plus truncated/corrupt 
 and verifies `unsetsox` against `ffmpeg` decoded PCM reference.
 
 Usage:
-    python scripts/verify_wild_corpus.py --report WILD_CORPUS_REPORT.md
+    python scripts/verify_wild_corpus.py --report docs/WILD_CORPUS_REPORT.md
 """
 
 from __future__ import annotations
@@ -249,7 +249,7 @@ def run_suite(report_path: Path | None) -> int:
             "",
             f"- **Total Cases**: {total} | **Passed**: {passed} | **Failed**: {failures} | **Elapsed**: {elapsed:.2f}s",
             "- **Reference Decoder**: Local `ffmpeg` (`pcm_f32le` pipe)",
-            "- **Reproduce**: `python scripts/verify_wild_corpus.py --report WILD_CORPUS_REPORT.md`",
+            "- **Reproduce**: `python scripts/verify_wild_corpus.py --report docs/WILD_CORPUS_REPORT.md`",
             "",
             "| Case | SR | Ch | Frames | Frame Diff | SNR (dB) | RMS Diff (dB) | Status |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",

@@ -2,7 +2,7 @@
 /target/
 **/*.rs.bk
 
-# Generated audio and large fixtures (AGENTS.md §2.4, §2.5)
+# Generated audio and large fixtures
 *.wav
 *.flac
 *.aiff

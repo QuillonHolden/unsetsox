@@ -10,13 +10,13 @@ No `libsox`, `libsndfile`, `libFLAC`, `soxr`, `ffmpeg`, or system shared librari
 - **Zero system dependencies**: pure Rust (`#![forbid(unsafe_code)]`), prebuilt `abi3` wheels (`Python >= 3.9`, NumPy 1.x & 2.x compatible, all 5 major platforms including Linux `aarch64`), optional zero-copy PyTorch output (`as_torch=True`), and bundled `.pyi` type stubs.
 - **Exact numerical & codec parity**: `1.000000` Pearson correlation (`1.74e-07` max relative error) against `librosa.feature.melspectrogram`, `>100 dB` SNR on complex `stft` -> `istft` round-trip, `85.25 dB` SNR (`r = 1.000000`) against `librosa` resampling, and **33 / 33 PASS with 0 frame diff** against `ffmpeg` across all 23 valid formats AND all 6 streaming codecs (WAV, FLAC, MP3, OGG, M4A AAC `elst`, M4A ALAC).
 - **All-in-one offline audio toolkit**: O(1) WAV seek-slicing, constant-memory `iter_chunks` streaming across **WAV/RF64, FLAC, MP3, OGG, and M4A** (`0.2 MiB` peak heap), native multi-threaded `load_batch` (with `pad=True` + lengths), `mel_spectrogram`, `stft` (magnitude/power/complex), `istft`, `mfcc`, RMS `split_silence`, EBU R128 / ITU-R BS.1770-4 loudness normalization, batch presets (`whisper` / `broadcast` / `sample`), and dataset quality auditing (`clipping`, `True Peak`, `DC offset`, `silence`, `LUFS`).
-- **Battle-tested**: differentially tested against `SoX 14.4.2` across 1,085 cases ([`ORACLE_REPORT.md`](ORACLE_REPORT.md)), verified against `ffmpeg` across 33 real-world format, streaming & corrupt-file cases ([`WILD_CORPUS_REPORT.md`](WILD_CORPUS_REPORT.md)), fuzzed across 1,200+ random/mutation/container-bomb inputs with upstream decoder panic guards (`fuzz_stress.rs`), and formally checked with Kani header proofs ([`KANI_REPORT.md`](KANI_REPORT.md)).
+- **Battle-tested**: differentially tested against `SoX 14.4.2` across 1,085 cases ([`docs/ORACLE_REPORT.md`](docs/ORACLE_REPORT.md)), verified against `ffmpeg` across 33 real-world format, streaming & corrupt-file cases ([`docs/WILD_CORPUS_REPORT.md`](docs/WILD_CORPUS_REPORT.md)), fuzzed across 1,200+ random/mutation/container-bomb inputs with upstream decoder panic guards (`fuzz_stress.rs`), and formally checked with Kani header proofs ([`docs/KANI_REPORT.md`](docs/KANI_REPORT.md)).
 
 ## Benchmarks (Python / AI Workload)
 
 ![unsetsox vs librosa Python/AI audio benchmarks](docs/benchmark_chart.svg)
 
-Full survey & methodology: **[`BENCHMARK_REPORT.md`](BENCHMARK_REPORT.md)** | Reproducible script: [`scripts/bench_python_ai.py`](scripts/bench_python_ai.py)
+Full survey & methodology: **[`docs/BENCHMARK_REPORT.md`](docs/BENCHMARK_REPORT.md)** | Reproducible script: [`scripts/bench_python_ai.py`](scripts/bench_python_ai.py)
 Environment: Python 3.12.10, Windows 11 (x64, 32 logical CPUs), `numpy 2.5.5`, Spotify `pedalboard 0.9.26`, `soundfile 0.14.0`, `librosa 1.0.1` (median of 5 runs; memory = Python `tracemalloc` peak):
 
 | Task | `unsetsox` (time / Python mem) | `pedalboard 0.9.26` | `soundfile 0.14.0` | `librosa 1.0.1` | Speedup |
@@ -195,8 +195,8 @@ It is a focused, solo MIT project built to make offline audio loading, Mel featu
 
 ## Testing & safety
 
-- Differentially tested against `SoX 14.4.2` across 1,085 test cases ([`ORACLE_REPORT.md`](ORACLE_REPORT.md)).
-- Header parsers and core format math checked with Kani ([`KANI_REPORT.md`](KANI_REPORT.md)), plus malformed-input regression tests (`corpus/cve/`).
+- Differentially tested against `SoX 14.4.2` across 1,085 test cases ([`docs/ORACLE_REPORT.md`](docs/ORACLE_REPORT.md)).
+- Header parsers and core format math checked with Kani ([`docs/KANI_REPORT.md`](docs/KANI_REPORT.md)), plus malformed-input regression tests (`corpus/cve/`).
 - CLI / mastering DSP runs internally in `f64` and quantizes only at codec boundaries; Python `float32` WAV loading & Mel spectrogram extraction use dedicated SIMD-friendly `f32` fast paths for AI preprocessing.
 
 ## License
