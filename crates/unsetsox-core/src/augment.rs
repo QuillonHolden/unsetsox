@@ -9,11 +9,15 @@ use std::f64::consts::PI;
 use std::fs;
 use std::path::PathBuf;
 
+use crate::codec::decode_file;
+use crate::dsp::{BiquadEffect, RateEffect};
 use crate::effect::{parse_sox_position, Effect};
 use crate::error::{CoreError, Result};
-use crate::format::{AudioFormat, MAX_BUFFER_SAMPLES};
+use crate::format::{AudioFormat, FileFormatOptions, MAX_BUFFER_SAMPLES};
 use crate::mel::{istft_f32, stft_complex_f32};
 use crate::pipeline::AudioBuffer;
+use crate::spectrogram::fft_radix2;
+use crate::time_effects::{PitchEffect, TempoEffect};
 
 // ============================================================================
 // 1. synth
@@ -1000,6 +1004,543 @@ impl Effect for NoiseRedEffect {
     }
 }
 
+// ============================================================================
+// 6. convolve (Uniformly Partitioned FFT Overlap-Add RIR Convolution Reverb)
+// ============================================================================
+
+const CONV_BLOCK_SIZE: usize = 2048;
+const CONV_FFT_SIZE: usize = CONV_BLOCK_SIZE * 2;
+
+/// In-place inverse radix-2 FFT built via conjugate symmetry on `fft_radix2`.
+fn ifft_radix2(re: &mut [f64], im: &mut [f64]) {
+    let n = re.len();
+    if n <= 1 || n != im.len() || !n.is_power_of_two() {
+        return;
+    }
+    for v in im.iter_mut() {
+        *v = -*v;
+    }
+    fft_radix2(re, im);
+    let inv_n = 1.0_f64 / (n as f64);
+    for i in 0..n {
+        re[i] *= inv_n;
+        im[i] = -im[i] * inv_n;
+    }
+}
+
+/// Uniformly partitioned FFT overlap-add linear convolution of `signal` with `ir`.
+///
+/// Complexity: O((N + M) log B) with 1 IFFT per output block (`B = 2048`, `N_fft = 4096`).
+/// Returns `signal.len() + ir.len() - 1` samples (or `signal.len()` when `preserve_length = true`).
+fn convolve_1d_partitioned(signal: &[f64], ir: &[f64], preserve_length: bool) -> Vec<f64> {
+    if signal.is_empty() || ir.is_empty() {
+        return vec![0.0_f64; signal.len()];
+    }
+    let full_len = signal.len().saturating_add(ir.len()).saturating_sub(1);
+    let out_len = if preserve_length {
+        signal.len()
+    } else {
+        full_len
+    };
+
+    let block = CONV_BLOCK_SIZE;
+    let fft_n = CONV_FFT_SIZE;
+    let n_ir_parts = ir.len().div_ceil(block);
+    let n_sig_blocks = signal.len().div_ceil(block);
+    let n_out_blocks = if preserve_length {
+        n_sig_blocks
+    } else {
+        n_sig_blocks + n_ir_parts - 1
+    };
+
+    // Precompute FFT of each IR partition once.
+    let mut ir_re = Vec::with_capacity(n_ir_parts);
+    let mut ir_im = Vec::with_capacity(n_ir_parts);
+    for p in 0..n_ir_parts {
+        let start = p * block;
+        let end = (start + block).min(ir.len());
+        let mut re = vec![0.0_f64; fft_n];
+        let mut im = vec![0.0_f64; fft_n];
+        re[..(end - start)].copy_from_slice(&ir[start..end]);
+        fft_radix2(&mut re, &mut im);
+        ir_re.push(re);
+        ir_im.push(im);
+    }
+
+    // Frequency-domain delay line (FDL) ring buffer of the last `n_ir_parts` input-block FFTs.
+    let mut fdl_re = vec![vec![0.0_f64; fft_n]; n_ir_parts];
+    let mut fdl_im = vec![vec![0.0_f64; fft_n]; n_ir_parts];
+    let mut acc_re = vec![0.0_f64; fft_n];
+    let mut acc_im = vec![0.0_f64; fft_n];
+    let mut out = vec![0.0_f64; out_len];
+
+    for k in 0..n_out_blocks {
+        let slot = k % n_ir_parts;
+        let x_re = &mut fdl_re[slot];
+        let x_im = &mut fdl_im[slot];
+        x_re.fill(0.0);
+        x_im.fill(0.0);
+        if k < n_sig_blocks {
+            let start = k * block;
+            let end = (start + block).min(signal.len());
+            x_re[..(end - start)].copy_from_slice(&signal[start..end]);
+            fft_radix2(x_re, x_im);
+        }
+
+        acc_re.fill(0.0);
+        acc_im.fill(0.0);
+        let max_p = (k + 1).min(n_ir_parts);
+        for p in 0..max_p {
+            let src_idx = k - p;
+            if src_idx >= n_sig_blocks {
+                continue;
+            }
+            let fdl_slot = src_idx % n_ir_parts;
+            let xr = &fdl_re[fdl_slot];
+            let xi = &fdl_im[fdl_slot];
+            let hr = &ir_re[p];
+            let hi = &ir_im[p];
+            for bin in 0..fft_n {
+                let ar = xr[bin];
+                let ai = xi[bin];
+                let br = hr[bin];
+                let bi = hi[bin];
+                acc_re[bin] += ar * br - ai * bi;
+                acc_im[bin] += ar * bi + ai * br;
+            }
+        }
+
+        ifft_radix2(&mut acc_re, &mut acc_im);
+        let base = k * block;
+        if base < out_len {
+            let copy_len = fft_n.min(out_len - base);
+            for i in 0..copy_len {
+                out[base + i] += acc_re[i];
+            }
+        }
+    }
+
+    out
+}
+
+/// Convolves `input` with an impulse response buffer `ir` (e.g. a real Room Impulse Response).
+///
+/// - Automatically resamples `ir` to `input.format().sample_rate` if sample rates differ.
+/// - Supports mono-IR -> multi-channel audio, matched stereo-IR -> stereo audio, and mono audio -> stereo IR.
+/// - When `normalize` is `true`, scales each IR channel to unit L2 energy (`||h||_2 = 1`) so loudness stays stable.
+/// - `wet` in `[0.0, 1.0]` blends dry (`1 - wet`) and convolved (`wet`) signal.
+/// - When `preserve_length` is `true`, trims the reverb tail to `input.frames()` (ideal for batched ASR/PyTorch tensors).
+pub fn convolve_buffer(
+    input: &AudioBuffer,
+    ir: &AudioBuffer,
+    wet: f64,
+    normalize: bool,
+    preserve_length: bool,
+) -> Result<AudioBuffer> {
+    if !wet.is_finite() || !(0.0..=1.0).contains(&wet) {
+        return Err(CoreError::InvalidInput(format!(
+            "convolve wet mix {wet} must be in 0.0..=1.0"
+        )));
+    }
+    let in_fmt = input.format();
+    let in_frames = input.frames();
+    if in_frames == 0 || ir.frames() == 0 {
+        return Ok(input.clone());
+    }
+
+    // Resample IR to match input sample rate if needed.
+    let resampled_ir: AudioBuffer = if ir.format().sample_rate != in_fmt.sample_rate {
+        let mut rate = RateEffect::from_args(&[in_fmt.sample_rate.to_string()])?;
+        rate.process(ir)?
+    } else {
+        ir.clone()
+    };
+
+    let in_ch = in_fmt.channels as usize;
+    let ir_ch = resampled_ir.format().channels as usize;
+    let out_ch = if in_ch == 1 && ir_ch > 1 {
+        ir_ch
+    } else {
+        in_ch
+    };
+    let ir_frames = resampled_ir.frames();
+    let out_frames = if preserve_length {
+        in_frames
+    } else {
+        in_frames.saturating_add(ir_frames).saturating_sub(1)
+    };
+
+    let total_samples = out_frames
+        .checked_mul(out_ch)
+        .ok_or_else(|| CoreError::InvalidInput("convolve output size overflow".to_string()))?;
+    if total_samples > MAX_BUFFER_SAMPLES {
+        return Err(CoreError::InvalidInput(format!(
+            "convolve output ({total_samples} samples) exceeds safety limit {MAX_BUFFER_SAMPLES}"
+        )));
+    }
+
+    let in_src = input.samples();
+    let ir_src = resampled_ir.samples();
+    let dry = 1.0 - wet;
+    let mut out = vec![0.0_f64; total_samples];
+
+    let mut sig_ch = vec![0.0_f64; in_frames];
+    let mut h_ch = vec![0.0_f64; ir_frames];
+
+    for c in 0..out_ch {
+        let src_c = c.min(in_ch - 1);
+        let ir_c = if ir_ch == 1 { 0 } else { c % ir_ch };
+
+        for f in 0..in_frames {
+            sig_ch[f] = in_src[f * in_ch + src_c];
+        }
+        let mut energy = 0.0_f64;
+        for f in 0..ir_frames {
+            let v = ir_src[f * ir_ch + ir_c];
+            h_ch[f] = v;
+            energy += v * v;
+        }
+        if normalize && energy > 1e-24 {
+            let scale = 1.0 / energy.sqrt();
+            for v in &mut h_ch {
+                *v *= scale;
+            }
+        }
+
+        let wet_sig = convolve_1d_partitioned(&sig_ch, &h_ch, preserve_length);
+        for f in 0..out_frames {
+            let d = if f < in_frames { sig_ch[f] } else { 0.0 };
+            out[f * out_ch + c] = dry * d + wet * wet_sig[f];
+        }
+    }
+
+    let out_fmt = AudioFormat::try_new(in_fmt.sample_rate, out_ch as u32)?;
+    AudioBuffer::from_interleaved(out_fmt, out)
+}
+
+/// Partitioned FFT convolution reverb effect: `convolve <ir_file> [wet=1.0] [normalize=true|false] [trim=false|true]`.
+pub struct ConvolveEffect {
+    ir_path: PathBuf,
+    wet: f64,
+    normalize: bool,
+    preserve_length: bool,
+}
+
+impl ConvolveEffect {
+    pub fn from_args(args: &[String]) -> Result<Self> {
+        let Some(first) = args.first() else {
+            return Err(CoreError::InvalidInput(
+                "convolve requires an impulse response audio file path".to_string(),
+            ));
+        };
+        let ir_path = PathBuf::from(first);
+        let mut wet = 1.0_f64;
+        let mut normalize = true;
+        let mut preserve_length = false;
+
+        if let Some(w_str) = args.get(1) {
+            wet = w_str
+                .parse::<f64>()
+                .map_err(|_| CoreError::InvalidInput(format!("invalid convolve wet '{w_str}'")))?;
+            if !wet.is_finite() || !(0.0..=1.0).contains(&wet) {
+                return Err(CoreError::InvalidInput(format!(
+                    "convolve wet '{w_str}' must be in 0.0..=1.0"
+                )));
+            }
+        }
+        if let Some(norm_str) = args.get(2) {
+            normalize = parse_bool_flag(norm_str, "convolve normalize")?;
+        }
+        if let Some(trim_str) = args.get(3) {
+            preserve_length = parse_bool_flag(trim_str, "convolve trim")?;
+        }
+        if args.len() > 4 {
+            return Err(CoreError::InvalidInput(
+                "convolve accepts at most 4 arguments: <ir_path> [wet] [normalize] [trim]"
+                    .to_string(),
+            ));
+        }
+
+        Ok(Self {
+            ir_path,
+            wet,
+            normalize,
+            preserve_length,
+        })
+    }
+}
+
+fn parse_bool_flag(s: &str, label: &str) -> Result<bool> {
+    match s.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" | "trim" | "norm" | "normalize" => Ok(true),
+        "false" | "0" | "no" | "off" | "raw" | "full" => Ok(false),
+        other => Err(CoreError::InvalidInput(format!(
+            "invalid {label} flag '{other}' (expected true/false)"
+        ))),
+    }
+}
+
+impl Effect for ConvolveEffect {
+    fn name(&self) -> &'static str {
+        "convolve"
+    }
+
+    fn negotiate(&mut self, input_format: AudioFormat) -> Result<AudioFormat> {
+        Ok(input_format)
+    }
+
+    fn process(&mut self, input: &AudioBuffer) -> Result<AudioBuffer> {
+        let (_meta, ir_buf) = decode_file(&self.ir_path, &FileFormatOptions::default())?;
+        convolve_buffer(
+            input,
+            &ir_buf,
+            self.wet,
+            self.normalize,
+            self.preserve_length,
+        )
+    }
+}
+
+// ============================================================================
+// 7. Deterministic Pure-Rust AI Audio Augmentation Pipeline (GIL-free)
+// ============================================================================
+
+/// Noise color for additive SNR-calibrated noise augmentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AugmentNoiseKind {
+    White,
+    Pink,
+    Brown,
+}
+
+impl AugmentNoiseKind {
+    pub fn from_name(s: &str) -> Result<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "white" | "whitenoise" => Ok(Self::White),
+            "pink" | "pinknoise" => Ok(Self::Pink),
+            "brown" | "brownnoise" => Ok(Self::Brown),
+            other => Err(CoreError::InvalidInput(format!(
+                "unsupported noise_type '{other}' (expected white, pink, or brown)"
+            ))),
+        }
+    }
+}
+
+/// Configuration for stochastic, deterministic-seeded AI audio augmentation.
+#[derive(Debug, Clone)]
+pub struct AugmentConfig {
+    pub gain_db: Option<(f64, f64)>,
+    pub pitch_cents: Option<(f64, f64)>,
+    pub tempo: Option<(f64, f64)>,
+    pub reverb_prob: f64,
+    pub reverb_room: (f64, f64),
+    pub rir_prob: f64,
+    pub rir_wet: (f64, f64),
+    pub noise_prob: f64,
+    pub noise_snr_db: (f64, f64),
+    pub noise_type: AugmentNoiseKind,
+    pub bandpass_prob: f64,
+    pub bandpass_freq: (f64, f64),
+    pub bandpass_q: (f64, f64),
+    pub preserve_length: bool,
+}
+
+impl Default for AugmentConfig {
+    fn default() -> Self {
+        Self {
+            gain_db: Some((-6.0, 6.0)),
+            pitch_cents: None,
+            tempo: None,
+            reverb_prob: 0.0,
+            reverb_room: (20.0, 75.0),
+            rir_prob: 0.0,
+            rir_wet: (0.4, 1.0),
+            noise_prob: 0.0,
+            noise_snr_db: (10.0, 30.0),
+            noise_type: AugmentNoiseKind::White,
+            bandpass_prob: 0.0,
+            bandpass_freq: (800.0, 2200.0),
+            bandpass_q: (0.6, 1.8),
+            preserve_length: true,
+        }
+    }
+}
+
+/// Fast deterministic SplitMix64 PRNG (zero external crates, reproducible across platforms).
+#[derive(Debug, Clone)]
+struct SplitMix64 {
+    state: u64,
+}
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self {
+            state: seed ^ 0x9E37_79B9_7F4A_7C15,
+        }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) * (1.0 / ((1_u64 << 53) as f64))
+    }
+
+    fn uniform(&mut self, lo: f64, hi: f64) -> f64 {
+        let (a, b) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+        a + (b - a) * self.next_f64()
+    }
+
+    fn bernoulli(&mut self, p: f64) -> bool {
+        p > 0.0 && (p >= 1.0 || self.next_f64() < p)
+    }
+}
+
+fn add_snr_calibrated_noise(
+    buf: &AudioBuffer,
+    snr_db: f64,
+    kind: AugmentNoiseKind,
+    rng: &mut SplitMix64,
+) -> Result<AudioBuffer> {
+    let samples = buf.samples();
+    if samples.is_empty() {
+        return Ok(buf.clone());
+    }
+    let sig_power = samples.iter().map(|v| v * v).sum::<f64>() / (samples.len() as f64);
+    if sig_power <= 1e-24 {
+        return Ok(buf.clone());
+    }
+
+    let mut noise = vec![0.0_f64; samples.len()];
+    let mut b0 = 0.0_f64;
+    let mut b1 = 0.0_f64;
+    let mut b2 = 0.0_f64;
+    let mut b3 = 0.0_f64;
+    let mut b4 = 0.0_f64;
+    let mut b5 = 0.0_f64;
+    let mut b6 = 0.0_f64;
+    let mut brown = 0.0_f64;
+
+    for slot in &mut noise {
+        let white = rng.next_f64() * 2.0 - 1.0;
+        *slot = match kind {
+            AugmentNoiseKind::White => white,
+            AugmentNoiseKind::Pink => {
+                b0 = 0.99886 * b0 + white * 0.0555179;
+                b1 = 0.99332 * b1 + white * 0.0750759;
+                b2 = 0.96900 * b2 + white * 0.1538520;
+                b3 = 0.86650 * b3 + white * 0.3104856;
+                b4 = 0.55000 * b4 + white * 0.5329522;
+                b5 = -0.7616 * b5 - white * 0.0168980;
+                let pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
+                b6 = white * 0.115926;
+                pink * 0.11
+            }
+            AugmentNoiseKind::Brown => {
+                brown = (brown + 0.02 * white).clamp(-1.0, 1.0);
+                brown
+            }
+        };
+    }
+
+    let noise_power = noise.iter().map(|v| v * v).sum::<f64>() / (noise.len() as f64);
+    if noise_power <= 1e-24 {
+        return Ok(buf.clone());
+    }
+    let target_noise_power = sig_power / 10.0_f64.powf(snr_db / 10.0);
+    let scale = (target_noise_power / noise_power).sqrt();
+
+    let mut out = Vec::with_capacity(samples.len());
+    for (&s, &n) in samples.iter().zip(noise.iter()) {
+        out.push((s + n * scale).clamp(-1.0, 1.0));
+    }
+    AudioBuffer::from_interleaved(buf.format(), out)
+}
+
+/// Applies a deterministic-seeded stochastic audio augmentation pipeline to `input`.
+///
+/// Pre-decoded `rir_buffers` are shared read-only across threads in `augment_batch`.
+pub fn augment_buffer(
+    input: &AudioBuffer,
+    cfg: &AugmentConfig,
+    rir_buffers: &[AudioBuffer],
+    seed: u64,
+) -> Result<AudioBuffer> {
+    let mut rng = SplitMix64::new(seed);
+    let mut buf = input.clone();
+
+    // 1. Optional tempo perturbation
+    if let Some((lo, hi)) = cfg.tempo {
+        let factor = rng.uniform(lo, hi);
+        if (factor - 1.0).abs() > 1e-3 && factor > 0.05 {
+            let mut eff = TempoEffect::from_args(&[format!("{factor:.4}")])?;
+            buf = eff.process(&buf)?;
+        }
+    }
+
+    // 2. Optional pitch shift (in cents)
+    if let Some((lo, hi)) = cfg.pitch_cents {
+        let cents = rng.uniform(lo, hi);
+        if cents.abs() > 1.0 {
+            let mut eff = PitchEffect::from_args(&[format!("{cents:.2}")])?;
+            buf = eff.process(&buf)?;
+        }
+    }
+
+    // 3. Optional room acoustics: prefer real RIR convolution when provided, else algorithmic reverb
+    if !rir_buffers.is_empty() && rng.bernoulli(cfg.rir_prob) {
+        let idx = (rng.next_u64() as usize) % rir_buffers.len();
+        let wet = rng.uniform(cfg.rir_wet.0, cfg.rir_wet.1).clamp(0.0, 1.0);
+        buf = convolve_buffer(&buf, &rir_buffers[idx], wet, true, cfg.preserve_length)?;
+    } else if rng.bernoulli(cfg.reverb_prob) {
+        let room = rng
+            .uniform(cfg.reverb_room.0, cfg.reverb_room.1)
+            .clamp(0.0, 100.0);
+        let mut eff = ReverbEffect::from_args(&[format!("{room:.1}")])?;
+        buf = eff.process(&buf)?;
+    }
+
+    // 4. Optional bandpass EQ (microphone / telephony simulation)
+    if rng.bernoulli(cfg.bandpass_prob) {
+        let nyq = f64::from(buf.format().sample_rate) * 0.45;
+        let freq = rng
+            .uniform(cfg.bandpass_freq.0, cfg.bandpass_freq.1)
+            .clamp(80.0, nyq);
+        let q = rng
+            .uniform(cfg.bandpass_q.0, cfg.bandpass_q.1)
+            .clamp(0.2, 8.0);
+        let mut eff = BiquadEffect::bandpass(&[format!("{freq:.1}"), format!("{q:.2}")])?;
+        buf = eff.process(&buf)?;
+    }
+
+    // 5. Optional SNR-calibrated additive noise
+    if rng.bernoulli(cfg.noise_prob) {
+        let snr = rng.uniform(cfg.noise_snr_db.0, cfg.noise_snr_db.1);
+        buf = add_snr_calibrated_noise(&buf, snr, cfg.noise_type, &mut rng)?;
+    }
+
+    // 6. Optional random gain
+    if let Some((lo, hi)) = cfg.gain_db {
+        let db = rng.uniform(lo, hi);
+        if db.abs() > 1e-3 {
+            let lin = 10.0_f64.powf(db / 20.0);
+            let out: Vec<f64> = buf
+                .samples()
+                .iter()
+                .map(|&v| (v * lin).clamp(-1.0, 1.0))
+                .collect();
+            buf = AudioBuffer::from_interleaved(buf.format(), out)?;
+        }
+    }
+
+    Ok(buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1155,6 +1696,83 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn convolve_partitioned_fft_matches_direct_time_domain_convolution() {
+        // Test across multiple block boundaries (signal=5000, ir=2500 > block_size=2048)
+        let sig: Vec<f64> = (0..5000)
+            .map(|i| ((i as f64) * 0.13).sin() * 0.4 + ((i as f64) * 0.037).cos() * 0.2)
+            .collect();
+        let ir: Vec<f64> = (0..2500)
+            .map(|i| (-0.002 * (i as f64)).exp() * ((i as f64) * 0.21).cos())
+            .collect();
+
+        let fast = convolve_1d_partitioned(&sig, &ir, false);
+        assert_eq!(fast.len(), sig.len() + ir.len() - 1);
+
+        // Spot-check exact direct time-domain convolution at start, block boundaries, middle, and tail
+        for &idx in &[0usize, 17, 2047, 2048, 2049, 4096, 5123, 7498] {
+            let mut direct = 0.0_f64;
+            let k_start = idx.saturating_sub(ir.len() - 1);
+            let k_end = idx.min(sig.len() - 1);
+            for k in k_start..=k_end {
+                direct += sig[k] * ir[idx - k];
+            }
+            assert!(
+                (fast[idx] - direct).abs() < 1e-9,
+                "mismatch at idx={idx}: fast={} direct={direct}",
+                fast[idx]
+            );
+        }
+    }
+
+    #[test]
+    fn convolve_buffer_and_augment_pipeline_are_deterministic() {
+        let fmt = AudioFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
+        let tone: Vec<f64> = (0..8000)
+            .map(|i| 0.3 * (2.0 * PI * 440.0 * (i as f64) / 16_000.0).sin())
+            .collect();
+        let sig = AudioBuffer::from_interleaved(fmt, tone).ok();
+        let ir_fmt = AudioFormat {
+            sample_rate: 16_000,
+            channels: 2,
+        };
+        let mut ir_samples = vec![0.0_f64; 1600 * 2];
+        ir_samples[0] = 1.0;
+        ir_samples[1] = 0.9;
+        ir_samples[400 * 2] = 0.35;
+        ir_samples[450 * 2 + 1] = 0.3;
+        let ir = AudioBuffer::from_interleaved(ir_fmt, ir_samples).ok();
+
+        if let (Some(sig), Some(ir)) = (sig, ir) {
+            let conv = convolve_buffer(&sig, &ir, 0.8, true, true);
+            assert!(conv.is_ok());
+            if let Ok(c) = conv {
+                assert_eq!(c.format().channels, 2);
+                assert_eq!(c.frames(), 8000);
+            }
+
+            let cfg = AugmentConfig {
+                gain_db: Some((-3.0, 3.0)),
+                rir_prob: 1.0,
+                rir_wet: (0.5, 0.9),
+                noise_prob: 1.0,
+                noise_snr_db: (15.0, 25.0),
+                noise_type: AugmentNoiseKind::Pink,
+                bandpass_prob: 0.5,
+                ..AugmentConfig::default()
+            };
+            let a1 = augment_buffer(&sig, &cfg, std::slice::from_ref(&ir), 12345);
+            let a2 = augment_buffer(&sig, &cfg, std::slice::from_ref(&ir), 12345);
+            assert!(a1.is_ok() && a2.is_ok());
+            if let (Ok(b1), Ok(b2)) = (a1, a2) {
+                assert_eq!(b1.samples(), b2.samples());
             }
         }
     }

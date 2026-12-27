@@ -489,3 +489,78 @@ def test_augmentation_and_eq_effects(tmp_path: Path) -> None:
     y_prof_clean, _ = unsetsox.load(str(clean_wav), mono=True)
     assert y_prof_clean.shape == noisy.shape
     assert np.all(np.isfinite(y_prof_clean))
+
+
+def test_convolve_and_augment_pipeline(tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+
+    sr = 16000
+    t = np.arange(sr // 2, dtype=np.float32) / sr
+    tone = (0.3 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+
+    # Synthetic decaying stereo RIR
+    ir = np.zeros((1600, 2), dtype=np.float32)
+    ir[0, 0] = 1.0
+    ir[0, 1] = 0.9
+    ir[400, 0] = 0.4
+    ir[480, 1] = 0.35
+    rir_wav = tmp_path / "room_rir.wav"
+    unsetsox.save(str(rir_wav), ir, sr)
+
+    # 1. In-memory convolve_array (mono speech + stereo RIR -> stereo spatialized output)
+    y_conv, sr_conv = unsetsox.convolve_array(tone, sr, ir, wet=0.8, normalize=True, preserve_length=True)
+    assert sr_conv == sr
+    assert y_conv.shape == (tone.shape[0], 2)
+    assert np.all(np.isfinite(y_conv))
+
+    # 2. Effect-chain convolve via file path
+    y_eff, sr_eff = unsetsox.process_array(tone, sr, effects=[f"convolve {rir_wav} 0.7 true true"])
+    assert sr_eff == sr
+    assert y_eff.shape == (tone.shape[0], 2)
+
+    # 3. Deterministic augment_array with real RIR + noise + bandpass + gain
+    a1, sr1 = unsetsox.augment_array(
+        tone,
+        sr,
+        gain_db=(-3.0, 3.0),
+        rir_paths=[str(rir_wav)],
+        rir_prob=1.0,
+        rir_wet=(0.5, 0.9),
+        noise_prob=1.0,
+        noise_snr_db=(15.0, 25.0),
+        noise_type="pink",
+        bandpass_prob=0.5,
+        seed=777,
+    )
+    a2, sr2 = unsetsox.augment_array(
+        tone,
+        sr,
+        gain_db=(-3.0, 3.0),
+        rir_paths=[str(rir_wav)],
+        rir_prob=1.0,
+        rir_wet=(0.5, 0.9),
+        noise_prob=1.0,
+        noise_snr_db=(15.0, 25.0),
+        noise_type="pink",
+        bandpass_prob=0.5,
+        seed=777,
+    )
+    assert sr1 == sr and sr2 == sr
+    assert np.array_equal(a1, a2)
+
+    # 4. Multi-threaded augment_batch with shared pre-decoded RIR
+    batch_out = unsetsox.augment_batch(
+        [tone, tone, tone, tone],
+        sr,
+        gain_db=(-4.0, 4.0),
+        rir_paths=[str(rir_wav)],
+        rir_prob=1.0,
+        noise_prob=1.0,
+        noise_snr_db=(12.0, 22.0),
+        seed=100,
+        jobs=2,
+    )
+    assert len(batch_out) == 4
+    assert all(out_sr == sr and arr.shape == (tone.shape[0], 2) for arr, out_sr in batch_out)
+    # Different items get distinct deterministic seeds
+    assert not np.array_equal(batch_out[0][0], batch_out[1][0])

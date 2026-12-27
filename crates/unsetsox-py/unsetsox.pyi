@@ -405,3 +405,71 @@ def iter_chunks(
 ) -> AudioChunkIterator:
     """Stream an audio file in fixed-frame chunks with constant O(1) memory for WAV/RF64."""
     ...
+
+def convolve_array(
+    samples: Any,
+    sample_rate: int,
+    ir: Any,
+    ir_sample_rate: Optional[int] = None,
+    wet: float = 1.0,
+    normalize: bool = True,
+    preserve_length: bool = False,
+    dtype: DtypeSpec = "float32",
+    channels_first: bool = False,
+    as_torch: bool = False,
+) -> Tuple[Any, int]:
+    """Convolve an in-memory NumPy `ndarray` or PyTorch `Tensor` with an impulse response (RIR) via partitioned FFT."""
+    ...
+
+def augment_array(
+    samples: Any,
+    sample_rate: int,
+    gain_db: Optional[Tuple[float, float]] = (-6.0, 6.0),
+    pitch_cents: Optional[Tuple[float, float]] = None,
+    tempo: Optional[Tuple[float, float]] = None,
+    reverb_prob: float = 0.0,
+    reverb_room: Tuple[float, float] = (20.0, 75.0),
+    rir_paths: Optional[Sequence[str]] = None,
+    rir_prob: float = 0.5,
+    rir_wet: Tuple[float, float] = (0.4, 1.0),
+    noise_prob: float = 0.0,
+    noise_snr_db: Tuple[float, float] = (10.0, 30.0),
+    noise_type: Literal["white", "pink", "brown"] = "white",
+    bandpass_prob: float = 0.0,
+    bandpass_freq: Tuple[float, float] = (800.0, 2200.0),
+    bandpass_q: Tuple[float, float] = (0.6, 1.8),
+    preserve_length: bool = True,
+    seed: int = 42,
+    dtype: DtypeSpec = "float32",
+    channels_first: bool = False,
+    as_torch: bool = False,
+) -> Tuple[Any, int]:
+    """Apply a deterministic-seeded stochastic audio augmentation pipeline in pure Rust with the GIL released."""
+    ...
+
+def augment_batch(
+    items: Sequence[Any],
+    sample_rate: int,
+    gain_db: Optional[Tuple[float, float]] = (-6.0, 6.0),
+    pitch_cents: Optional[Tuple[float, float]] = None,
+    tempo: Optional[Tuple[float, float]] = None,
+    reverb_prob: float = 0.0,
+    reverb_room: Tuple[float, float] = (20.0, 75.0),
+    rir_paths: Optional[Sequence[str]] = None,
+    rir_prob: float = 0.5,
+    rir_wet: Tuple[float, float] = (0.4, 1.0),
+    noise_prob: float = 0.0,
+    noise_snr_db: Tuple[float, float] = (10.0, 30.0),
+    noise_type: Literal["white", "pink", "brown"] = "white",
+    bandpass_prob: float = 0.0,
+    bandpass_freq: Tuple[float, float] = (800.0, 2200.0),
+    bandpass_q: Tuple[float, float] = (0.6, 1.8),
+    preserve_length: bool = True,
+    seed: int = 42,
+    jobs: Optional[int] = None,
+    dtype: DtypeSpec = "float32",
+    channels_first: bool = False,
+    as_torch: bool = False,
+) -> list[Tuple[Any, int]]:
+    """Multi-threaded GIL-released batch audio augmentation with pre-decoded shared RIR buffers."""
+    ...

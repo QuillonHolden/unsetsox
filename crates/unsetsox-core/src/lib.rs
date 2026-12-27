@@ -38,7 +38,8 @@ pub mod wav;
 pub use atomic::write_atomic_with;
 pub use audit::{audit_buffer, audit_file, AudioAuditReport, AuditIssue, AuditThresholds};
 pub use augment::{
-    DelayEffect, EchoEffect, NoiseProfEffect, NoiseRedEffect, ReverbEffect, SynthEffect,
+    augment_buffer, convolve_buffer, AugmentConfig, AugmentNoiseKind, ConvolveEffect, DelayEffect,
+    EchoEffect, NoiseProfEffect, NoiseRedEffect, ReverbEffect, SynthEffect,
 };
 pub use codec::{
     decode_bytes, decode_file, encode_bytes, encode_file, inspect_bytes, inspect_file,

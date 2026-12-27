@@ -519,6 +519,7 @@ pub fn build_effect(name: &str, args: &[String]) -> Result<Box<dyn Effect>> {
         "delay" => Ok(Box::new(crate::augment::DelayEffect::from_args(args)?)),
         "noiseprof" => Ok(Box::new(crate::augment::NoiseProfEffect::from_args(args)?)),
         "noisered" => Ok(Box::new(crate::augment::NoiseRedEffect::from_args(args)?)),
+        "convolve" => Ok(Box::new(crate::augment::ConvolveEffect::from_args(args)?)),
         other => Err(CoreError::Unsupported(format!(
             "unsupported effect '{other}'"
         ))),

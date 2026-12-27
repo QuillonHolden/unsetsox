@@ -20,14 +20,15 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyByteArray, PyBytes, PyDict, PyList, PyTuple};
 
 use unsetsox_core::{
-    audit_buffer, audit_file, build_effect, decode_bytes, decode_bytes_slice, decode_file,
-    decode_file_slice, decode_flac_slice_f32, decode_raw_wav_to_f32_le_bytes, decode_wav_slice_f32,
-    encode_bytes, encode_file, extract_segments, inspect_bytes, inspect_file, istft_f32,
-    measure_loudness, mel_spectrogram_f32, mfcc_f32, read_wav_slice_raw, resample_interleaved_f32,
-    split_silence, split_silence_f32, stft_complex_f32, stft_f32, AudioAuditReport, AudioBuffer,
-    AudioChunkReader, AudioFormat, AudioMetadata, AuditThresholds, CoreError, EffectChain,
-    FileFormat, FileFormatOptions, MelConfig, MfccConfig, RawWavSlice, SilenceSegment,
-    SplitSilenceConfig, StftConfig,
+    audit_buffer, audit_file, augment_buffer, build_effect, convolve_buffer, decode_bytes,
+    decode_bytes_slice, decode_file, decode_file_slice, decode_flac_slice_f32,
+    decode_raw_wav_to_f32_le_bytes, decode_wav_slice_f32, encode_bytes, encode_file,
+    extract_segments, inspect_bytes, inspect_file, istft_f32, measure_loudness,
+    mel_spectrogram_f32, mfcc_f32, read_wav_slice_raw, resample_interleaved_f32, split_silence,
+    split_silence_f32, stft_complex_f32, stft_f32, AudioAuditReport, AudioBuffer,
+    AudioChunkReader, AudioFormat, AudioMetadata, AuditThresholds, AugmentConfig, AugmentNoiseKind,
+    CoreError, EffectChain, FileFormat, FileFormatOptions, MelConfig, MfccConfig, RawWavSlice,
+    SilenceSegment, SplitSilenceConfig, StftConfig,
 };
 
 const KNOWN_EFFECTS: &[&str] = &[
@@ -60,6 +61,7 @@ const KNOWN_EFFECTS: &[&str] = &[
     "reverse",
     "synth",
     "reverb",
+    "convolve",
     "echo",
     "delay",
     "noiseprof",
@@ -2305,6 +2307,341 @@ fn iter_chunks(
     })
 }
 
+/// Convolves an in-memory NumPy `ndarray` or PyTorch `Tensor` with an impulse response (RIR)
+/// using pure-Rust partitioned FFT overlap-add convolution (GIL released).
+#[pyfunction]
+#[pyo3(signature = (
+    samples,
+    sample_rate,
+    ir,
+    ir_sample_rate = None,
+    wet = 1.0,
+    normalize = true,
+    preserve_length = false,
+    dtype = "float32",
+    channels_first = false,
+    as_torch = false
+))]
+#[allow(clippy::too_many_arguments)]
+fn convolve_array<'py>(
+    py: Python<'py>,
+    samples: &Bound<'py, PyAny>,
+    sample_rate: u32,
+    ir: &Bound<'py, PyAny>,
+    ir_sample_rate: Option<u32>,
+    wet: f64,
+    normalize: bool,
+    preserve_length: bool,
+    dtype: &str,
+    channels_first: bool,
+    as_torch: bool,
+) -> PyResult<(Bound<'py, PyAny>, u32)> {
+    let dt = ArrayDtype::parse(dtype)?;
+    let sig_buf = py_array_to_buffer(py, samples, sample_rate, channels_first)?;
+    let ir_sr = ir_sample_rate.unwrap_or(sample_rate);
+    let ir_buf = py_array_to_buffer(py, ir, ir_sr, channels_first)?;
+
+    let (raw, frames, fmt) = py
+        .allow_threads(
+            || -> std::result::Result<(Vec<u8>, usize, AudioFormat), CoreError> {
+                let processed = convolve_buffer(&sig_buf, &ir_buf, wet, normalize, preserve_length)?;
+                let fmt = processed.format();
+                let frames = processed.frames();
+                let raw = pack_buffer_bytes(&processed, dt, channels_first);
+                Ok((raw, frames, fmt))
+            },
+        )
+        .map_err(core_err_to_py)?;
+
+    let arr = bytes_to_numpy(py, &raw, frames, fmt.channels, dt, channels_first)?;
+    let out_arr = maybe_to_torch(py, arr, as_torch)?;
+    Ok((out_arr, fmt.sample_rate))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_augment_config(
+    gain_db: Option<(f64, f64)>,
+    pitch_cents: Option<(f64, f64)>,
+    tempo: Option<(f64, f64)>,
+    reverb_prob: f64,
+    reverb_room: (f64, f64),
+    rir_prob: f64,
+    rir_wet: (f64, f64),
+    noise_prob: f64,
+    noise_snr_db: (f64, f64),
+    noise_type: &str,
+    bandpass_prob: f64,
+    bandpass_freq: (f64, f64),
+    bandpass_q: (f64, f64),
+    preserve_length: bool,
+) -> PyResult<AugmentConfig> {
+    let noise_kind = AugmentNoiseKind::from_name(noise_type).map_err(core_err_to_py)?;
+    Ok(AugmentConfig {
+        gain_db,
+        pitch_cents,
+        tempo,
+        reverb_prob,
+        reverb_room,
+        rir_prob,
+        rir_wet,
+        noise_prob,
+        noise_snr_db,
+        noise_type: noise_kind,
+        bandpass_prob,
+        bandpass_freq,
+        bandpass_q,
+        preserve_length,
+    })
+}
+
+/// Applies a deterministic-seeded stochastic audio augmentation chain to a single
+/// NumPy `ndarray` or PyTorch `Tensor` in pure Rust with the GIL released.
+#[pyfunction]
+#[pyo3(signature = (
+    samples,
+    sample_rate,
+    gain_db = Some((-6.0, 6.0)),
+    pitch_cents = None,
+    tempo = None,
+    reverb_prob = 0.0,
+    reverb_room = (20.0, 75.0),
+    rir_paths = None,
+    rir_prob = 0.5,
+    rir_wet = (0.4, 1.0),
+    noise_prob = 0.0,
+    noise_snr_db = (10.0, 30.0),
+    noise_type = "white",
+    bandpass_prob = 0.0,
+    bandpass_freq = (800.0, 2200.0),
+    bandpass_q = (0.6, 1.8),
+    preserve_length = true,
+    seed = 42,
+    dtype = "float32",
+    channels_first = false,
+    as_torch = false
+))]
+#[allow(clippy::too_many_arguments)]
+fn augment_array<'py>(
+    py: Python<'py>,
+    samples: &Bound<'py, PyAny>,
+    sample_rate: u32,
+    gain_db: Option<(f64, f64)>,
+    pitch_cents: Option<(f64, f64)>,
+    tempo: Option<(f64, f64)>,
+    reverb_prob: f64,
+    reverb_room: (f64, f64),
+    rir_paths: Option<Vec<String>>,
+    rir_prob: f64,
+    rir_wet: (f64, f64),
+    noise_prob: f64,
+    noise_snr_db: (f64, f64),
+    noise_type: &str,
+    bandpass_prob: f64,
+    bandpass_freq: (f64, f64),
+    bandpass_q: (f64, f64),
+    preserve_length: bool,
+    seed: u64,
+    dtype: &str,
+    channels_first: bool,
+    as_torch: bool,
+) -> PyResult<(Bound<'py, PyAny>, u32)> {
+    let dt = ArrayDtype::parse(dtype)?;
+    let cfg = build_augment_config(
+        gain_db,
+        pitch_cents,
+        tempo,
+        reverb_prob,
+        reverb_room,
+        rir_prob,
+        rir_wet,
+        noise_prob,
+        noise_snr_db,
+        noise_type,
+        bandpass_prob,
+        bandpass_freq,
+        bandpass_q,
+        preserve_length,
+    )?;
+    let buffer = py_array_to_buffer(py, samples, sample_rate, channels_first)?;
+    let rir_list = rir_paths.unwrap_or_default();
+
+    let (raw, frames, fmt) = py
+        .allow_threads(
+            || -> std::result::Result<(Vec<u8>, usize, AudioFormat), CoreError> {
+                let mut rir_bufs = Vec::with_capacity(rir_list.len());
+                for p in &rir_list {
+                    let (_meta, b) = decode_file(Path::new(p), &FileFormatOptions::default())?;
+                    rir_bufs.push(b);
+                }
+                let processed = augment_buffer(&buffer, &cfg, &rir_bufs, seed)?;
+                let fmt = processed.format();
+                let frames = processed.frames();
+                let raw = pack_buffer_bytes(&processed, dt, channels_first);
+                Ok((raw, frames, fmt))
+            },
+        )
+        .map_err(core_err_to_py)?;
+
+    let arr = bytes_to_numpy(py, &raw, frames, fmt.channels, dt, channels_first)?;
+    let out_arr = maybe_to_torch(py, arr, as_torch)?;
+    Ok((out_arr, fmt.sample_rate))
+}
+
+/// Multi-threaded GIL-released batch audio augmentation across a list of NumPy arrays / PyTorch Tensors.
+///
+/// Pre-decodes any `rir_paths` once and shares them across all Rust worker threads.
+/// Each item `i` receives deterministic seed `seed + i * 0x9E3779B97F4A7C15`.
+#[pyfunction]
+#[pyo3(signature = (
+    items,
+    sample_rate,
+    gain_db = Some((-6.0, 6.0)),
+    pitch_cents = None,
+    tempo = None,
+    reverb_prob = 0.0,
+    reverb_room = (20.0, 75.0),
+    rir_paths = None,
+    rir_prob = 0.5,
+    rir_wet = (0.4, 1.0),
+    noise_prob = 0.0,
+    noise_snr_db = (10.0, 30.0),
+    noise_type = "white",
+    bandpass_prob = 0.0,
+    bandpass_freq = (800.0, 2200.0),
+    bandpass_q = (0.6, 1.8),
+    preserve_length = true,
+    seed = 42,
+    jobs = None,
+    dtype = "float32",
+    channels_first = false,
+    as_torch = false
+))]
+#[allow(clippy::too_many_arguments)]
+fn augment_batch<'py>(
+    py: Python<'py>,
+    items: Vec<Bound<'py, PyAny>>,
+    sample_rate: u32,
+    gain_db: Option<(f64, f64)>,
+    pitch_cents: Option<(f64, f64)>,
+    tempo: Option<(f64, f64)>,
+    reverb_prob: f64,
+    reverb_room: (f64, f64),
+    rir_paths: Option<Vec<String>>,
+    rir_prob: f64,
+    rir_wet: (f64, f64),
+    noise_prob: f64,
+    noise_snr_db: (f64, f64),
+    noise_type: &str,
+    bandpass_prob: f64,
+    bandpass_freq: (f64, f64),
+    bandpass_q: (f64, f64),
+    preserve_length: bool,
+    seed: u64,
+    jobs: Option<usize>,
+    dtype: &str,
+    channels_first: bool,
+    as_torch: bool,
+) -> PyResult<Bound<'py, PyList>> {
+    let dt = ArrayDtype::parse(dtype)?;
+    let cfg = build_augment_config(
+        gain_db,
+        pitch_cents,
+        tempo,
+        reverb_prob,
+        reverb_room,
+        rir_prob,
+        rir_wet,
+        noise_prob,
+        noise_snr_db,
+        noise_type,
+        bandpass_prob,
+        bandpass_freq,
+        bandpass_q,
+        preserve_length,
+    )?;
+
+    let mut buffers = Vec::with_capacity(items.len());
+    for item in &items {
+        buffers.push(py_array_to_buffer(py, item, sample_rate, channels_first)?);
+    }
+    let rir_list = rir_paths.unwrap_or_default();
+    let total = buffers.len();
+    let workers = jobs
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(4)
+        })
+        .clamp(1, total.max(1));
+
+    type BatchAugEntry = std::result::Result<(Vec<u8>, usize, AudioFormat), CoreError>;
+    let results: Vec<BatchAugEntry> = py.allow_threads(|| {
+        let mut rir_bufs = Vec::with_capacity(rir_list.len());
+        for p in &rir_list {
+            match decode_file(Path::new(p), &FileFormatOptions::default()) {
+                Ok((_meta, b)) => rir_bufs.push(b),
+                Err(e) => {
+                    return (0..total)
+                        .map(|_| Err(CoreError::InvalidInput(e.to_string())))
+                        .collect();
+                }
+            }
+        }
+
+        let slots: Vec<Mutex<Option<BatchAugEntry>>> = (0..total).map(|_| Mutex::new(None)).collect();
+        let next_idx = AtomicUsize::new(0);
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let buffers_ref = &buffers;
+                let cfg_ref = &cfg;
+                let rir_ref = &rir_bufs;
+                let slots_ref = &slots;
+                let counter_ref = &next_idx;
+                scope.spawn(move || loop {
+                    let i = counter_ref.fetch_add(1, Ordering::Relaxed);
+                    if i >= total {
+                        break;
+                    }
+                    let item_seed =
+                        seed.wrapping_add((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                    let res = augment_buffer(&buffers_ref[i], cfg_ref, rir_ref, item_seed).map(
+                        |processed| {
+                            let fmt = processed.format();
+                            let frames = processed.frames();
+                            let raw = pack_buffer_bytes(&processed, dt, channels_first);
+                            (raw, frames, fmt)
+                        },
+                    );
+                    if let Ok(mut guard) = slots_ref[i].lock() {
+                        *guard = Some(res);
+                    }
+                });
+            }
+        });
+
+        slots
+            .into_iter()
+            .map(|m| {
+                m.into_inner()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| Err(CoreError::InvalidInput("worker failed".to_string())))
+            })
+            .collect()
+    });
+
+    let py_list = PyList::empty(py);
+    for entry in results {
+        let (raw, frames, fmt) = entry.map_err(core_err_to_py)?;
+        let arr = bytes_to_numpy(py, &raw, frames, fmt.channels, dt, channels_first)?;
+        let out_arr = maybe_to_torch(py, arr, as_torch)?;
+        let tup = PyTuple::new(py, [out_arr.into_any(), fmt.sample_rate.into_pyobject(py)?.into_any()])?;
+        py_list.append(tup)?;
+    }
+    Ok(py_list)
+}
+
 #[pymodule]
 fn unsetsox(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AudioChunkIterator>()?;
@@ -2330,5 +2667,8 @@ fn unsetsox(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mfcc, m)?)?;
     m.add_function(wrap_pyfunction!(mfcc_array, m)?)?;
     m.add_function(wrap_pyfunction!(iter_chunks, m)?)?;
+    m.add_function(wrap_pyfunction!(convolve_array, m)?)?;
+    m.add_function(wrap_pyfunction!(augment_array, m)?)?;
+    m.add_function(wrap_pyfunction!(augment_batch, m)?)?;
     Ok(())
 }

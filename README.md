@@ -110,6 +110,47 @@ with open("in.wav", "rb") as f:
 out_bytes = unsetsox.process_bytes(raw, effects=["trim 0 5", "norm"], out_format="flac")
 ```
 
+## PyTorch & Whisper recipes (copy-paste ready)
+
+```python
+import torch
+from torch.utils.data import Dataset, DataLoader
+import unsetsox
+
+# A. One-shot Whisper 80-bin Log-Mel directly as a zero-copy torch.Tensor
+mel = unsetsox.mel_spectrogram(
+    "speech.m4a", sr=16000, n_fft=400, hop_length=160, n_mels=80,
+    log_mel=True, top_db=80.0, as_torch=True,
+)  # torch.float32 tensor of shape (80, n_frames)
+
+# B. PyTorch Dataset with real-room RIR convolution + deterministic Rust augmentation (GIL released)
+class SpeechDataset(Dataset):
+    def __init__(self, paths: list[str], rir_paths: list[str], augment: bool = True):
+        self.paths = paths
+        self.rir_paths = rir_paths
+        self.augment = augment
+
+    def __len__(self) -> int:
+        return len(self.paths)
+
+    def __getitem__(self, idx: int) -> torch.Tensor:
+        wav, sr = unsetsox.load(self.paths[idx], sr=16000, mono=True, duration=10.0)
+        if self.augment:
+            wav, sr = unsetsox.augment_array(
+                wav, sr,
+                gain_db=(-6.0, 6.0),
+                rir_paths=self.rir_paths, rir_prob=0.5, rir_wet=(0.4, 0.9),
+                noise_prob=0.5, noise_snr_db=(10.0, 25.0), noise_type="pink",
+                bandpass_prob=0.25,
+                seed=idx, as_torch=True,
+            )
+            return wav
+        return torch.from_numpy(wav)
+
+# Or augment an entire mini-batch across all CPU cores in Rust (RIRs decoded once):
+# aug_batch = unsetsox.augment_batch(waveforms, 16000, rir_paths=rirs, rir_prob=0.5, as_torch=True)
+```
+
 ## CLI examples
 
 ```bash
@@ -139,8 +180,8 @@ unsetsox -t wav - -t wav - gain -3 < in.wav > out.wav
 - **Formats**:
   - Read / Write: `WAV` / `RF64` (8/16/24/32-bit PCM, 32/64-bit float), `FLAC`, `AIFF`, `RAW`
   - Decode only: `MP3`, `OGG` (Vorbis), `M4A` / `MP4` (AAC & ALAC)
-- **Effects (33 built-in)**: `trim`, `pad`, `channels`, `remix`, `gain`, `vol`, `norm`, `loudnorm` (EBU R128 / ITU-R BS.1770-4), `fade`, `highpass`, `lowpass`, `equalizer`, `bass`, `treble`, `bandpass`, `bandreject`, `silence`, `rate`, `speed`, `tempo`, `pitch`, `reverse`, `dither`, `dcshift`, `compand`, `synth` (with `-n` null input), `reverb`, `echo`, `delay`, `noiseprof`, `noisered`, `spectrogram`, `stats`
-- **AI & Batch Extras**: `mel_spectrogram` / `mel_spectrogram_array` (Whisper & librosa compatible), O(1) WAV slicing, native multi-threaded `load_batch`, RMS `split_silence`, `audit` / `audit_array`, `--json` metadata, multi-threaded `--batch` with `--preset whisper|broadcast|sample` and `--skip-existing`, in-memory pipes, and zero-temp-file Python NumPy/PyTorch API.
+- **Effects (34 built-in)**: `trim`, `pad`, `channels`, `remix`, `gain`, `vol`, `norm`, `loudnorm` (EBU R128 / ITU-R BS.1770-4), `fade`, `highpass`, `lowpass`, `equalizer`, `bass`, `treble`, `bandpass`, `bandreject`, `silence`, `rate`, `speed`, `tempo`, `pitch`, `reverse`, `dither`, `dcshift`, `compand`, `synth` (with `-n` null input), `reverb`, `convolve` (partitioned FFT RIR convolution), `echo`, `delay`, `noiseprof`, `noisered`, `spectrogram`, `stats`
+- **AI & Batch Extras**: `mel_spectrogram` / `stft` / `istft` / `mfcc` (Whisper & librosa compatible), O(1) WAV slicing, native multi-threaded `load_batch`, `convolve_array` + deterministic multi-threaded `augment_array` / `augment_batch` (RIR, SNR noise, EQ, pitch/tempo), RMS `split_silence`, `audit` / `audit_array`, `--json` metadata, multi-threaded `--batch` with `--preset whisper|broadcast|sample` and `--skip-existing`, in-memory pipes, and zero-copy PyTorch (`as_torch=True`) / NumPy API.
 
 ## Scope & non-goals
 

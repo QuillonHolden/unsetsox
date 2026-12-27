@@ -141,6 +141,7 @@ const KNOWN_EFFECTS: &[&str] = &[
     "norm",
     "loudnorm",
     "reverb",
+    "convolve",
     "echo",
     "delay",
     "noiseprof",
